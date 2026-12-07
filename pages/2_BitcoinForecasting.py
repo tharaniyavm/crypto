@@ -50,7 +50,7 @@ def clean_vol_change(df_col):
 
 def load_and_preprocess(file, target_col='Price', date_col='Date'):
     df = pd.read_csv(file)
-    df['Date'] = pd.to_datetime(df['Date'], format='%d-%m-%Y')
+    df['Date'] = pd.to_datetime(df['Date'], format='mixed', dayfirst=True)
     df_sorted = df.sort_values(by='Date').reset_index(drop=True)
    
     # Clean and convert core market pricing series fields to true floating-point format
