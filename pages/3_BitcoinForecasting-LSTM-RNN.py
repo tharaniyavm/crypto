@@ -1,0 +1,201 @@
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+from sklearn.preprocessing import MinMaxScaler
+
+try:
+    from tensorflow.keras import Sequential
+    from tensorflow.keras.layers import Dense, Input, LSTM, SimpleRNN
+    from tensorflow.keras.callbacks import EarlyStopping
+except ImportError:
+    st.error("TensorFlow is required to run this app. Please install it with: pip install tensorflow")
+    st.stop()
+
+
+st.set_page_config(page_title="Bitcoin LSTM-RNN Forecaster", page_icon="🪙", layout="wide")
+st.title("🪙 Bitcoin LSTM–RNN Multi-Horizon Forecasting")
+st.markdown(
+    "Train a **combined LSTM + SimpleRNN model** to forecast Bitcoin prices "
+    "1, 3, and 7 days ahead from historical price windows."
+)
+
+st.sidebar.header("📥 Data & Model Parameters")
+uploaded_file = st.sidebar.file_uploader("Upload bitcoin.csv", type=["csv"])
+window_size = st.sidebar.slider("Lookback Window (days)", 7, 60, 14)
+train_split = st.sidebar.slider("Training Data Ratio", 0.5, 0.9, 0.8)
+epochs = st.sidebar.slider("Training Epochs", 5, 100, 20)
+batch_size = st.sidebar.selectbox("Batch Size", [16, 32, 64], index=1)
+
+
+def parse_date(value):
+    value = str(value).strip()
+    if "-" in value:
+        parsed = pd.to_datetime(value, format="%m-%d-%Y", errors="coerce")
+        if pd.isna(parsed):
+            parsed = pd.to_datetime(value, format="%d-%m-%Y", errors="coerce")
+        return parsed
+    if "/" in value:
+        parsed = pd.to_datetime(value, format="%m/%d/%Y", errors="coerce")
+        if pd.isna(parsed):
+            parsed = pd.to_datetime(value, format="%d/%m/%Y", errors="coerce")
+        return parsed
+    return pd.to_datetime(value, errors="coerce")
+
+
+def load_and_preprocess(file):
+    df = pd.read_csv(file)
+    if not {"Date", "Price"}.issubset(df.columns):
+        raise ValueError("The CSV must contain `Date` and `Price` columns.")
+
+    df["Date"] = pd.to_datetime(df["Date"].map(parse_date), errors="coerce")
+    df["Price"] = pd.to_numeric(
+        df["Price"].astype(str).str.replace(r"[$,\s]", "", regex=True),
+        errors="coerce",
+    )
+    df = df.dropna(subset=["Date", "Price"])
+    duplicate_count = int(df["Date"].duplicated(keep="first").sum())
+    df = (
+        df.drop_duplicates(subset="Date", keep="first")
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
+    if df.empty:
+        raise ValueError("No rows with valid dates and prices were found in the CSV.")
+    return df, duplicate_count
+
+
+def create_datasets(series, lookback):
+    X, y, target_starts, target_ends = [], [], [], []
+    for start in range(len(series) - lookback - 7 + 1):
+        first_target = start + lookback
+        last_target = first_target + 6
+        X.append(series[start:first_target])
+        y.append(series[[first_target, first_target + 2, last_target]])
+        target_starts.append(first_target)
+        target_ends.append(last_target)
+    return (
+        np.asarray(X, dtype=np.float32),
+        np.asarray(y, dtype=np.float32),
+        np.asarray(target_starts),
+        np.asarray(target_ends),
+    )
+
+
+data_path = Path(__file__).resolve().parents[1] / "bitcoin.csv"
+data_source = uploaded_file if uploaded_file is not None else data_path
+
+if uploaded_file is None and not data_path.exists():
+    st.info("Upload a Bitcoin CSV to get started. The file must contain `Date` and `Price` columns.")
+    st.stop()
+
+try:
+    df, duplicate_count = load_and_preprocess(data_source)
+except (OSError, ValueError, pd.errors.ParserError) as error:
+    st.error(f"Could not load the Bitcoin data: {error}")
+    st.stop()
+
+if duplicate_count:
+    st.warning(f"Removed {duplicate_count:,} duplicate-date row(s), keeping the first price for each date.")
+
+st.success(
+    f"Loaded {len(df):,} daily observations from "
+    f"{df['Date'].min():%Y-%m-%d} through {df['Date'].max():%Y-%m-%d}."
+)
+with st.expander("👀 View processed dataset"):
+    st.dataframe(df, width="stretch")
+
+st.sidebar.subheader("📅 Forecast Anchor")
+selected_date = st.sidebar.date_input(
+    "Choose baseline date",
+    value=df["Date"].max().date(),
+    min_value=df["Date"].min().date(),
+    max_value=df["Date"].max().date(),
+)
+
+if len(df) < window_size + 7:
+    st.error(f"At least {window_size + 7} valid daily observations are required for this lookback window.")
+    st.stop()
+
+prices = df["Price"].to_numpy(dtype=np.float64)
+split_index = int(len(prices) * train_split)
+if split_index <= window_size + 6 or split_index >= len(prices) - 7:
+    st.error("The selected train split leaves too few samples for both training and evaluation.")
+    st.stop()
+
+scaler = MinMaxScaler()
+scaler.fit(prices[:split_index].reshape(-1, 1))
+scaled_prices = scaler.transform(prices.reshape(-1, 1)).flatten()
+X, y, target_starts, target_ends = create_datasets(scaled_prices, window_size)
+X = X.reshape((-1, window_size, 1))
+
+train_mask = target_ends < split_index
+test_mask = target_starts >= split_index
+X_train, y_train = X[train_mask], y[train_mask]
+X_test, y_test = X[test_mask], y[test_mask]
+
+st.info(f"Training samples: **{len(X_train):,}** · Evaluation samples: **{len(X_test):,}**")
+if len(X_train) == 0 or len(X_test) == 0:
+    st.error("Not enough samples for the selected lookback window and train split.")
+    st.stop()
+
+if st.button("🚀 Train combined LSTM–RNN model", type="primary"):
+    with st.spinner("Training the recurrent forecasting model..."):
+        model = Sequential(
+            [
+                Input(shape=(window_size, 1)),
+                LSTM(64, return_sequences=True),
+                SimpleRNN(32),
+                Dense(32, activation="relu"),
+                Dense(3),
+            ]
+        )
+        model.compile(optimizer="adam", loss="mse")
+        model.fit(
+            X_train,
+            y_train,
+            validation_data=(X_test, y_test),
+            epochs=epochs,
+            batch_size=batch_size,
+            shuffle=False,
+            callbacks=[EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)],
+            verbose=0,
+        )
+
+    st.success("Training complete.")
+
+    test_predictions = model.predict(X_test, verbose=0)
+    actual_prices = scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1, 3)
+    predicted_prices = scaler.inverse_transform(test_predictions.reshape(-1, 1)).reshape(-1, 3)
+
+    st.subheader("📊 Evaluation on held-out dates")
+    metric_columns = st.columns(3)
+    horizon_labels = ["1-day MAE", "3-day MAE", "7-day MAE"]
+    for horizon, column in enumerate(metric_columns):
+        mae = np.mean(np.abs(actual_prices[:, horizon] - predicted_prices[:, horizon]))
+        column.metric(horizon_labels[horizon], f"${mae:,.2f}")
+
+    anchor = pd.Timestamp(selected_date)
+    matching_rows = df.index[df["Date"] == anchor]
+    st.subheader(f"🔮 Forecast from {anchor:%Y-%m-%d}")
+    if matching_rows.empty:
+        st.error("The selected date is missing from the dataset. Choose a date with an available observation.")
+    else:
+        anchor_index = int(matching_rows[0])
+        if anchor_index < window_size - 1:
+            st.error(f"Choose a date with at least {window_size} historical observations available.")
+        else:
+            baseline_price = prices[anchor_index]
+            custom_window = scaled_prices[anchor_index - window_size + 1 : anchor_index + 1]
+            forecast = model.predict(custom_window.reshape(1, window_size, 1), verbose=0)[0]
+            forecast_prices = scaler.inverse_transform(forecast.reshape(-1, 1)).flatten()
+            st.metric("Baseline Bitcoin price", f"${baseline_price:,.2f}")
+
+            forecast_columns = st.columns(3)
+            for horizon, (days, column) in enumerate(zip((1, 3, 7), forecast_columns)):
+                column.metric(
+                    f"{days}-day forecast · {(anchor + pd.Timedelta(days=days)):%Y-%m-%d}",
+                    f"${forecast_prices[horizon]:,.2f}",
+                    delta=f"${forecast_prices[horizon] - baseline_price:,.2f}",
+                )
