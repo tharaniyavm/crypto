@@ -50,7 +50,23 @@ def clean_vol_change(df_col):
 
 def load_and_preprocess(file, target_col='Price', date_col='Date'):
     df = pd.read_csv(file)
-    df['Date'] = pd.to_datetime(df['Date'], format='mixed', dayfirst=True)
+    raw_dates = df['Date'].astype(str).str.strip()
+    parsed_dates = []
+
+    for raw_date in raw_dates:
+        if '-' in raw_date:
+            parsed = pd.to_datetime(raw_date, format='%m-%d-%Y', errors='coerce')
+            if pd.isna(parsed):
+                parsed = pd.to_datetime(raw_date, format='%d-%m-%Y', errors='coerce')
+        elif '/' in raw_date:
+            parsed = pd.to_datetime(raw_date, format='%m/%d/%Y', errors='coerce')
+            if pd.isna(parsed):
+                parsed = pd.to_datetime(raw_date, format='%d/%m/%Y', errors='coerce')
+        else:
+            parsed = pd.to_datetime(raw_date, errors='coerce')
+        parsed_dates.append(parsed)
+
+    df['Date'] = pd.to_datetime(parsed_dates)
     df_sorted = df.sort_values(by='Date').reset_index(drop=True)
    
     # Clean and convert core market pricing series fields to true floating-point format
