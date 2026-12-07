@@ -152,7 +152,7 @@ if st.button("🚀 Train combined LSTM–RNN model", type="primary"):
             ]
         )
         model.compile(optimizer="adam", loss="mse")
-        model.fit(
+        history = model.fit(
             X_train,
             y_train,
             validation_data=(X_test, y_test),
@@ -164,17 +164,47 @@ if st.button("🚀 Train combined LSTM–RNN model", type="primary"):
         )
 
     st.success("Training complete.")
+    st.subheader("📉 Training and Validation Loss")
+    loss_frame = pd.DataFrame(
+        {
+            "Training loss": history.history["loss"],
+            "Validation loss": history.history["val_loss"],
+        },
+        index=pd.Index(range(1, len(history.history["loss"]) + 1), name="Epoch"),
+    )
+    st.line_chart(loss_frame)
 
     test_predictions = model.predict(X_test, verbose=0)
     actual_prices = scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1, 3)
     predicted_prices = scaler.inverse_transform(test_predictions.reshape(-1, 1)).reshape(-1, 3)
 
-    st.subheader("📊 Evaluation on held-out dates")
-    metric_columns = st.columns(3)
-    horizon_labels = ["1-day MAE", "3-day MAE", "7-day MAE"]
-    for horizon, column in enumerate(metric_columns):
-        mae = np.mean(np.abs(actual_prices[:, horizon] - predicted_prices[:, horizon]))
-        column.metric(horizon_labels[horizon], f"${mae:,.2f}")
+    st.subheader("📊 Horizon-wise Evaluation")
+    horizon_labels = ["1-day", "3-day", "7-day"]
+    errors = actual_prices - predicted_prices
+    comparison = pd.DataFrame(
+        {
+            "MAE": np.mean(np.abs(errors), axis=0),
+            "RMSE": np.sqrt(np.mean(np.square(errors), axis=0)),
+        },
+        index=pd.Index(horizon_labels, name="Forecast horizon"),
+    )
+    st.dataframe(comparison.style.format("${:,.2f}"), width="stretch")
+    st.bar_chart(comparison[["MAE", "RMSE"]])
+
+    st.subheader("📈 Held-out Forecast Comparison")
+    test_target_starts = target_starts[test_mask]
+    horizon_tabs = st.tabs(horizon_labels)
+    for horizon, (days, tab) in enumerate(zip((1, 3, 7), horizon_tabs)):
+        target_indices = test_target_starts + (days - 1)
+        plot_data = pd.DataFrame(
+            {
+                "Actual": actual_prices[:, horizon],
+                "Predicted": predicted_prices[:, horizon],
+            },
+            index=pd.DatetimeIndex(df["Date"].iloc[target_indices], name="Date"),
+        )
+        with tab:
+            st.line_chart(plot_data)
 
     anchor = pd.Timestamp(selected_date)
     matching_rows = df.index[df["Date"] == anchor]
@@ -194,8 +224,34 @@ if st.button("🚀 Train combined LSTM–RNN model", type="primary"):
 
             forecast_columns = st.columns(3)
             for horizon, (days, column) in enumerate(zip((1, 3, 7), forecast_columns)):
+                delta = forecast_prices[horizon] - baseline_price
                 column.metric(
                     f"{days}-day forecast · {(anchor + pd.Timedelta(days=days)):%Y-%m-%d}",
                     f"${forecast_prices[horizon]:,.2f}",
-                    delta=f"${forecast_prices[horizon] - baseline_price:,.2f}",
+                    delta=f"-${abs(delta):,.2f}" if delta < 0 else f"+${delta:,.2f}",
+                    delta_color="normal",
                 )
+
+            historical = df.iloc[max(0, anchor_index - window_size + 1):anchor_index + 1]
+            forecast_dates = pd.DatetimeIndex(
+                [anchor + pd.Timedelta(days=days) for days in (1, 3, 7)],
+                name="Date",
+            )
+            forecast_plot = pd.DataFrame(
+                {
+                    "Historical price": np.append(
+                        historical["Price"].to_numpy(),
+                        [np.nan, np.nan, np.nan],
+                    ),
+                    "Forecast": np.append(
+                        np.full(len(historical), np.nan),
+                        forecast_prices,
+                    ),
+                },
+                index=pd.DatetimeIndex(
+                    list(historical["Date"]) + list(forecast_dates),
+                    name="Date",
+                ),
+            )
+            st.subheader("📈 Baseline Forecast Plot")
+            st.line_chart(forecast_plot)

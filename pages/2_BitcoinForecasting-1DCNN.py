@@ -162,7 +162,7 @@ if uploaded_file is not None:
             model.compile(optimizer='adam', loss='mse')
             
             # Fit weights
-            model.fit(
+            history = model.fit(
                 X_train, y_train, 
                 epochs=epochs, 
                 batch_size=batch_size, 
@@ -171,6 +171,15 @@ if uploaded_file is not None:
             )
             
             st.success("🎉 Neural Network Training Cycle Finalized!")
+            st.subheader("📉 Training and Validation Loss")
+            loss_frame = pd.DataFrame(
+                {
+                    "Training loss": history.history["loss"],
+                    "Validation loss": history.history["val_loss"],
+                },
+                index=pd.Index(range(1, len(history.history["loss"]) + 1), name="Epoch"),
+            )
+            st.line_chart(loss_frame)
             
             # --- EVALUATION AND INVERSE TRANSFORMATION ---
             predictions = model.predict(X_test)
@@ -182,17 +191,34 @@ if uploaded_file is not None:
                 y_test_real[:, horizon_idx] = scaler.inverse_transform(y_test[:, horizon_idx].reshape(-1, 1)).flatten()
                 preds_real[:, horizon_idx] = scaler.inverse_transform(predictions[:, horizon_idx].reshape(-1, 1)).flatten()
                 
-            # Compute overall evaluation summaries
-            mae_1d = np.mean(np.abs(y_test_real[:, 0] - preds_real[:, 0]))
-            mae_3d = np.mean(np.abs(y_test_real[:, 1] - preds_real[:, 1]))
-            mae_7d = np.mean(np.abs(y_test_real[:, 2] - preds_real[:, 2]))
-            
-            # # Display Overall Dashboard Metrics Cards
-            # st.subheader("📉 Test Dataset Performance Evaluation (MAE)")
-            # m1, m2, m3 = st.columns(3)
-            # m1.metric("1-Day Horizon MAE", f"${mae_1d:,.2f}")
-            # m2.metric("3-Day Horizon MAE", f"${mae_3d:,.2f}")
-            # m3.metric("7-Day Horizon MAE", f"${mae_7d:,.2f}")
+            horizon_names = ["1-day", "3-day", "7-day"]
+            horizon_mae = np.mean(np.abs(y_test_real - preds_real), axis=0)
+            horizon_rmse = np.sqrt(np.mean(np.square(y_test_real - preds_real), axis=0))
+            st.subheader("📊 Horizon-wise Evaluation")
+            comparison = pd.DataFrame(
+                {"MAE": horizon_mae, "RMSE": horizon_rmse},
+                index=pd.Index(horizon_names, name="Forecast horizon"),
+            )
+            st.dataframe(comparison.style.format("${:,.2f}"), width="stretch")
+            st.bar_chart(comparison[["MAE", "RMSE"]])
+
+            st.subheader("📈 Held-out Forecast Comparison")
+            test_sample_indices = np.arange(split_idx, split_idx + len(X_test))
+            horizon_tabs = st.tabs(horizon_names)
+            for horizon_idx, (days, tab) in enumerate(zip((1, 3, 7), horizon_tabs)):
+                target_indices = test_sample_indices + window_size + (days - 1)
+                plot_data = pd.DataFrame(
+                    {
+                        "Actual": y_test_real[:, horizon_idx],
+                        "Predicted": preds_real[:, horizon_idx],
+                    },
+                    index=pd.DatetimeIndex(
+                        df[date_column].iloc[target_indices],
+                        name="Date",
+                    ),
+                )
+                with tab:
+                    st.line_chart(plot_data)
             
             # --- CUSTOM DATE PREDICTION LOOKUP BLOCK ---
             st.subheader(f"🔮 Custom Horizon Forecasts From Baseline: {selected_date.strftime('%Y-%m-%d')}")
@@ -248,15 +274,39 @@ if uploaded_file is not None:
                     c1.metric(
                         label=f"📅 1-Day Out ({date_1d.strftime('%Y-%m-%d')})", 
                         value=f"${val_1d:,.2f}",
-                        delta=f"${delta_1d:,.2f}" if delta_1d >= 0 else f"-${abs(delta_1d):,.2f}"
+                        delta=f"-${abs(delta_1d):,.2f}" if delta_1d < 0 else f"+${delta_1d:,.2f}",
+                        delta_color="normal",
                     )
                     c2.metric(
                         label=f"📅 3-Days Out ({date_3d.strftime('%Y-%m-%d')})", 
                         value=f"${val_3d:,.2f}",
-                        delta=f"${delta_3d:,.2f}" if delta_3d >= 0 else f"-${abs(delta_3d):,.2f}"
+                        delta=f"-${abs(delta_3d):,.2f}" if delta_3d < 0 else f"+${delta_3d:,.2f}",
+                        delta_color="normal",
                     )
                     c3.metric(
                         label=f"📅 7-Days Out ({date_7d.strftime('%Y-%m-%d')})", 
                         value=f"${val_7d:,.2f}",
-                        delta=f"${delta_7d:,.2f}" if delta_7d >= 0 else f"-${abs(delta_7d):,.2f}"
+                        delta=f"-${abs(delta_7d):,.2f}" if delta_7d < 0 else f"+${delta_7d:,.2f}",
+                        delta_color="normal",
                     )
+
+                    forecast_dates = pd.DatetimeIndex([date_1d, date_3d, date_7d], name="Date")
+                    forecast_plot = pd.DataFrame(
+                        {
+                            "Historical price": np.append(
+                                df.loc[max(0, idx - window_size + 1):idx, target_column].to_numpy(),
+                                [np.nan, np.nan, np.nan],
+                            ),
+                            "Forecast": np.append(
+                                np.full(min(window_size, idx + 1), np.nan),
+                                [val_1d, val_3d, val_7d],
+                            ),
+                        },
+                        index=pd.DatetimeIndex(
+                            list(df.loc[max(0, idx - window_size + 1):idx, date_column])
+                            + list(forecast_dates),
+                            name="Date",
+                        ),
+                    )
+                    st.subheader("📈 Baseline Forecast Plot")
+                    st.line_chart(forecast_plot)
