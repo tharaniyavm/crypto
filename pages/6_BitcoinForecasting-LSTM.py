@@ -6,9 +6,9 @@ import streamlit as st
 from sklearn.preprocessing import MinMaxScaler
 
 try:
-    from tensorflow.keras import Sequential
-    from tensorflow.keras.callbacks import EarlyStopping
-    from tensorflow.keras.layers import Dense, Dropout, Input, LSTM
+    from keras.models import Sequential
+    from keras.callbacks import EarlyStopping
+    from keras.layers import Dense, Dropout, Input, LSTM
 except ImportError:
     st.error("TensorFlow is required to run this app. Please install it with: pip install tensorflow")
     st.stop()
