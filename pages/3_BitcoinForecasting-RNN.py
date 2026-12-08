@@ -7,17 +7,17 @@ from sklearn.preprocessing import MinMaxScaler
 
 try:
     from tensorflow.keras import Sequential
-    from tensorflow.keras.layers import Dense, Input, LSTM, SimpleRNN
     from tensorflow.keras.callbacks import EarlyStopping
+    from tensorflow.keras.layers import Dense, Dropout, Input, SimpleRNN
 except ImportError:
     st.error("TensorFlow is required to run this app. Please install it with: pip install tensorflow")
     st.stop()
 
 
-st.set_page_config(page_title="Bitcoin LSTM-RNN Forecaster", page_icon="🪙", layout="wide")
-st.title("🪙 Bitcoin LSTM–RNN Multi-Horizon Forecasting")
+st.set_page_config(page_title="Bitcoin RNN Forecaster", page_icon="🪙", layout="wide")
+st.title("🪙 Bitcoin RNN Multi-Horizon Forecasting")
 st.markdown(
-    "Train a **combined LSTM + SimpleRNN model** to forecast Bitcoin prices "
+    "Train a **Recurrent Neural Network (RNN)** to forecast Bitcoin prices "
     "1, 3, and 7 days ahead from historical price windows."
 )
 
@@ -83,6 +83,19 @@ def create_datasets(series, lookback):
     )
 
 
+def build_rnn(lookback):
+    return Sequential(
+        [
+            Input(shape=(lookback, 1)),
+            SimpleRNN(64, return_sequences=True, dropout=0.1),
+            SimpleRNN(32, dropout=0.1),
+            Dense(32, activation="relu"),
+            Dropout(0.1),
+            Dense(3, name="horizon_forecasts"),
+        ]
+    )
+
+
 data_path = Path(__file__).resolve().parents[1] / "bitcoin.csv"
 data_source = uploaded_file if uploaded_file is not None else data_path
 
@@ -140,17 +153,9 @@ if len(X_train) == 0 or len(X_test) == 0:
     st.error("Not enough samples for the selected lookback window and train split.")
     st.stop()
 
-if st.button("🚀 Train combined LSTM–RNN model", type="primary"):
-    with st.spinner("Training the recurrent forecasting model..."):
-        model = Sequential(
-            [
-                Input(shape=(window_size, 1)),
-                LSTM(64, return_sequences=True),
-                SimpleRNN(32),
-                Dense(32, activation="relu"),
-                Dense(3),
-            ]
-        )
+if st.button("🚀 Train RNN model", type="primary"):
+    with st.spinner("Training the RNN forecasting model..."):
+        model = build_rnn(window_size)
         model.compile(optimizer="adam", loss="mse")
         history = model.fit(
             X_train,
